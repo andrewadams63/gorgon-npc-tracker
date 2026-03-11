@@ -1,0 +1,26 @@
+# Dependencies
+node_modules/
+
+# Game files (user-specific, not for source control)
+Player.log
+
+# Runtime state (auto-generated, user-specific)
+data.json
+
+# Environment / local config overrides
+.env
+.env.local
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editor directories
+.vscode/
+.idea/
+*.suo
+*.user
+
+# Logs (other than the game log)
+npm-debug.log*

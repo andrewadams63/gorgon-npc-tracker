@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Gorgon NPC Tracker</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <div class="header-inner">
+      <div class="header-title">
+        <h1>Gorgon NPC Tracker</h1>
+        <span class="subtitle">Vendor wallet status</span>
+      </div>
+      <div class="header-actions">
+        <span class="updated-label">Updated: <span id="updatedAt">—</span></span>
+        <button id="reloadBtn" class="btn-reload" title="Re-parse log file">&#8635; Reload</button>
+      </div>
+    </div>
+  </header>
+
+  <div class="controls">
+    <div class="filter-group">
+      <label>Favour</label>
+      <div class="pill-group" id="favourFilter">
+        <button class="pill active" data-favour="all">All</button>
+        <button class="pill" data-favour="SoulMates">Soul Mates</button>
+        <button class="pill" data-favour="LikeFamily">Like Family</button>
+        <button class="pill" data-favour="CloseFriends">Close Friends</button>
+        <button class="pill" data-favour="Friends">Friends</button>
+        <button class="pill" data-favour="Neutral">Neutral</button>
+      </div>
+    </div>
+    <div class="filter-group">
+      <label>Status</label>
+      <div class="pill-group" id="statusFilter">
+        <button class="pill active" data-status="all">All</button>
+        <button class="pill" data-status="active">Timer Running</button>
+        <button class="pill" data-status="ready">Ready</button>
+        <button class="pill" data-status="unlimited">Unlimited</button>
+      </div>
+    </div>
+    <div class="filter-group">
+      <label>Sort</label>
+      <select id="sortSelect">
+        <option value="reset">Reset soonest</option>
+        <option value="remaining">Most cash left</option>
+        <option value="spent">Most spent</option>
+        <option value="name">Name A–Z</option>
+        <option value="favour">Favour level</option>
+        <option value="visited">Last visited</option>
+      </select>
+    </div>
+    <div class="filter-group search-group">
+      <input type="text" id="searchInput" placeholder="Search NPC name..." />
+    </div>
+  </div>
+
+  <div class="summary-bar" id="summaryBar"></div>
+
+  <main id="npcGrid" class="npc-grid">
+    <div class="loading">Loading NPC data...</div>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>
