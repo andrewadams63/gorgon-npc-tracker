@@ -54,7 +54,7 @@ function loadWikiData() {
         buyTags: String(row['Item Categories (Tags)'] || '')
           .split(',').map(t => t.trim()).filter(Boolean),
         loves: String(row['Favor Gifts – Loves'] || '').trim(),
-        hates: String(row['Favor Gifts – Hates / Dislikes'] || '').trim(),
+        // hates/dislikes intentionally omitted — not shown in UI
         notes: String(row['Notes / Special Rules'] || '').trim(),
         wikiUrl: String(row['Wiki URL'] || '').trim(),
       };
@@ -138,7 +138,6 @@ function buildRecord(npcKey, entityId, favour, remaining, resetTs, cap, visitedA
     buys: wiki?.buys || '',
     buyTags: wiki?.buyTags || [],
     loves: wiki?.loves || '',
-    hates: wiki?.hates || '',
     notes: wiki?.notes || '',
     wikiUrl: wiki?.wikiUrl || '',
   };
@@ -282,7 +281,6 @@ function enrichAll() {
       buys: wiki?.buys || record.buys || '',
       buyTags: wiki?.buyTags || record.buyTags || [],
       loves: wiki?.loves || record.loves || '',
-      hates: wiki?.hates || record.hates || '',
       notes: wiki?.notes || record.notes || '',
       wikiUrl: wiki?.wikiUrl || record.wikiUrl || '',
     };

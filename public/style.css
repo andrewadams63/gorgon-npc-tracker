@@ -155,6 +155,12 @@ select:focus { border-color: var(--accent); }
 }
 .search-group input:focus { border-color: var(--accent); }
 
+.controls-row2 {
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  margin-top: 4px;
+}
+
 /* Summary bar */
 .summary-bar {
   max-width: 1400px;
@@ -356,7 +362,33 @@ select:focus { border-color: var(--accent); }
   line-height: 1.4;
 }
 .wiki-value.loves { color: var(--green); }
-.wiki-value.hates { color: var(--red); }
+
+/* Favour info toggle */
+.detail-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 5px 10px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+  text-align: left;
+}
+.detail-toggle:hover { background: var(--bg); color: var(--text); }
+.toggle-arrow { font-size: 0.6rem; }
+
+.detail-panel {
+  display: none;
+  flex-direction: column;
+  gap: 6px;
+}
+.detail-panel.open { display: flex; }
 
 .tag-list { display: flex; flex-wrap: wrap; gap: 4px; }
 .buy-tag {

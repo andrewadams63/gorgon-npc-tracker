@@ -1,6 +1,6 @@
 // State
 let allNpcs = [];
-let activeFilter = { favour: 'all', status: 'all', search: '' };
+let activeFilter = { favour: 'all', status: 'all', zone: 'all', item: 'all', search: '' };
 let sortBy = 'reset';
 let countdownInterval = null;
 
@@ -14,10 +14,41 @@ async function fetchNpcs() {
     const data = await res.json();
     allNpcs = data.npcs;
     document.getElementById('updatedAt').textContent = new Date(data.updatedAt).toLocaleTimeString();
+    buildDynamicFilters(allNpcs);
     render();
   } catch {
     document.getElementById('npcGrid').innerHTML =
       '<div class="loading">Could not connect to server. Is it running?</div>';
+  }
+}
+
+// ── Dynamic filter builders ───────────────────────────────────────────────────
+
+function buildDynamicFilters(npcs) {
+  // Collect unique zones (sorted alphabetically) from tracked NPCs only
+  const zones = [...new Set(npcs.map(n => n.zone).filter(Boolean))].sort();
+
+  // Collect unique item tags from tracked NPCs only
+  const items = [...new Set(npcs.flatMap(n => n.buyTags || []))].sort();
+
+  buildPillGroup('zoneFilter', 'zone', zones, activeFilter.zone);
+  buildPillGroup('itemFilter', 'item', items, activeFilter.item);
+}
+
+function buildPillGroup(containerId, attr, values, activeValue) {
+  const container = document.getElementById(containerId);
+  // Preserve the "All" pill, replace the rest
+  const allPill = container.querySelector(`[data-${attr}="all"]`);
+  container.innerHTML = '';
+  container.appendChild(allPill);
+  allPill.classList.toggle('active', activeValue === 'all');
+
+  for (const val of values) {
+    const btn = document.createElement('button');
+    btn.className = 'pill' + (activeValue === val ? ' active' : '');
+    btn.dataset[attr] = val;
+    btn.textContent = val;
+    container.appendChild(btn);
   }
 }
 
@@ -37,6 +68,12 @@ function filterAndSort(npcs) {
       return true;
     });
   }
+
+  if (activeFilter.zone !== 'all')
+    result = result.filter(n => n.zone === activeFilter.zone);
+
+  if (activeFilter.item !== 'all')
+    result = result.filter(n => (n.buyTags || []).includes(activeFilter.item));
 
   if (activeFilter.search) {
     const q = activeFilter.search.toLowerCase();
@@ -183,29 +220,42 @@ function buildCard(npc) {
   }
   card.appendChild(wallet);
 
-  // ── Wiki enrichment ──
-  if (npc.buyTags?.length || npc.loves || npc.hates || npc.notes) {
-    const info = document.createElement('div');
-    info.className = 'wiki-section';
+  // ── Buy tags (always visible — primary info) ──
+  if (npc.buyTags?.length) {
+    const buysRow = document.createElement('div');
+    buysRow.className = 'wiki-section buys-section';
+    const tagsHtml = npc.buyTags.map(t => `<span class="buy-tag">${escHtml(t)}</span>`).join('');
+    buysRow.innerHTML = `<div class="wiki-row"><span class="wiki-label">Buys</span><div class="tag-list">${tagsHtml}</div></div>`;
+    card.appendChild(buysRow);
+  }
 
-    if (npc.buyTags?.length) {
-      const tagsHtml = npc.buyTags.map(t => `<span class="buy-tag">${escHtml(t)}</span>`).join('');
-      info.innerHTML += `<div class="wiki-row"><span class="wiki-label">Buys</span><div class="tag-list">${tagsHtml}</div></div>`;
-    }
+  // ── Secondary info: loves + notes (collapsed, expand on click) ──
+  const hasSecondary = npc.loves || npc.notes;
+  if (hasSecondary) {
+    const toggle = document.createElement('button');
+    toggle.className = 'detail-toggle';
+    toggle.innerHTML = 'Favour info <span class="toggle-arrow">&#9660;</span>';
+    toggle.setAttribute('aria-expanded', 'false');
+    card.appendChild(toggle);
+
+    const detail = document.createElement('div');
+    detail.className = 'detail-panel';
 
     if (npc.loves) {
-      info.innerHTML += `<div class="wiki-row"><span class="wiki-label">Loves</span><span class="wiki-value loves">${escHtml(npc.loves)}</span></div>`;
+      detail.innerHTML += `<div class="wiki-row"><span class="wiki-label">Loves</span><span class="wiki-value loves">${escHtml(npc.loves)}</span></div>`;
     }
-
-    if (npc.hates) {
-      info.innerHTML += `<div class="wiki-row"><span class="wiki-label">Dislikes</span><span class="wiki-value hates">${escHtml(npc.hates)}</span></div>`;
-    }
-
     if (npc.notes) {
-      info.innerHTML += `<div class="wiki-note">&#9432; ${escHtml(npc.notes)}</div>`;
+      detail.innerHTML += `<div class="wiki-note">&#9432; ${escHtml(npc.notes)}</div>`;
     }
 
-    card.appendChild(info);
+    card.appendChild(detail);
+
+    toggle.addEventListener('click', () => {
+      const open = toggle.getAttribute('aria-expanded') === 'true';
+      toggle.setAttribute('aria-expanded', String(!open));
+      toggle.querySelector('.toggle-arrow').innerHTML = open ? '&#9660;' : '&#9650;';
+      detail.classList.toggle('open', !open);
+    });
   }
 
   // ── Reset row ──
@@ -312,6 +362,24 @@ document.getElementById('statusFilter').addEventListener('click', e => {
   document.querySelectorAll('#statusFilter .pill').forEach(p => p.classList.remove('active'));
   pill.classList.add('active');
   activeFilter.status = pill.dataset.status;
+  render();
+});
+
+document.getElementById('zoneFilter').addEventListener('click', e => {
+  const pill = e.target.closest('.pill');
+  if (!pill) return;
+  document.querySelectorAll('#zoneFilter .pill').forEach(p => p.classList.remove('active'));
+  pill.classList.add('active');
+  activeFilter.zone = pill.dataset.zone;
+  render();
+});
+
+document.getElementById('itemFilter').addEventListener('click', e => {
+  const pill = e.target.closest('.pill');
+  if (!pill) return;
+  document.querySelectorAll('#itemFilter .pill').forEach(p => p.classList.remove('active'));
+  pill.classList.add('active');
+  activeFilter.item = pill.dataset.item;
   render();
 });
 
