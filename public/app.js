@@ -4,7 +4,6 @@ let activeFilter = { favour: 'all', status: 'all', search: '' };
 let sortBy = 'reset';
 let countdownInterval = null;
 
-// Favour ordering for sort
 const FAVOUR_ORDER = ['SoulMates', 'LikeFamily', 'CloseFriends', 'Friends', 'Neutral', 'Dislike'];
 
 // ── Fetch ─────────────────────────────────────────────────────────────────────
@@ -14,10 +13,9 @@ async function fetchNpcs() {
     const res = await fetch('/api/npcs');
     const data = await res.json();
     allNpcs = data.npcs;
-    const dt = new Date(data.updatedAt);
-    document.getElementById('updatedAt').textContent = dt.toLocaleTimeString();
+    document.getElementById('updatedAt').textContent = new Date(data.updatedAt).toLocaleTimeString();
     render();
-  } catch (err) {
+  } catch {
     document.getElementById('npcGrid').innerHTML =
       '<div class="loading">Could not connect to server. Is it running?</div>';
   }
@@ -28,9 +26,8 @@ async function fetchNpcs() {
 function filterAndSort(npcs) {
   let result = npcs.slice();
 
-  if (activeFilter.favour !== 'all') {
+  if (activeFilter.favour !== 'all')
     result = result.filter(n => n.favour === activeFilter.favour);
-  }
 
   if (activeFilter.status !== 'all') {
     result = result.filter(n => {
@@ -43,7 +40,11 @@ function filterAndSort(npcs) {
 
   if (activeFilter.search) {
     const q = activeFilter.search.toLowerCase();
-    result = result.filter(n => n.name.toLowerCase().includes(q));
+    result = result.filter(n =>
+      n.name.toLowerCase().includes(q) ||
+      (n.zone || '').toLowerCase().includes(q) ||
+      (n.buys || '').toLowerCase().includes(q)
+    );
   }
 
   result.sort((a, b) => {
@@ -67,13 +68,11 @@ function filterAndSort(npcs) {
       case 'favour':
         return FAVOUR_ORDER.indexOf(a.favour) - FAVOUR_ORDER.indexOf(b.favour);
       case 'visited':
-        // Most recently visited first; null lastVisited goes to end
         if (!a.lastVisited && !b.lastVisited) return 0;
         if (!a.lastVisited) return 1;
         if (!b.lastVisited) return -1;
         return new Date(b.lastVisited) - new Date(a.lastVisited);
-      default:
-        return 0;
+      default: return 0;
     }
   });
 
@@ -101,18 +100,12 @@ function formatCountdown(resetMs) {
   if (!resetMs) return null;
   const diff = resetMs - Date.now();
   if (diff <= 0) return { text: 'Reset now!', cls: 'urgent' };
-
   const totalSec = Math.floor(diff / 1000);
   const days = Math.floor(totalSec / 86400);
   const hrs  = Math.floor((totalSec % 86400) / 3600);
   const mins = Math.floor((totalSec % 3600) / 60);
-
-  let text;
-  if (days > 0)      text = `${days}d ${hrs}h ${mins}m`;
-  else if (hrs > 0)  text = `${hrs}h ${mins}m`;
-  else               text = `${mins}m`;
-
-  const cls = diff < 3600000 ? 'urgent' : diff < 86400000 ? 'soon' : '';
+  const text = days > 0 ? `${days}d ${hrs}h ${mins}m` : hrs > 0 ? `${hrs}h ${mins}m` : `${mins}m`;
+  const cls  = diff < 3600000 ? 'urgent' : diff < 86400000 ? 'soon' : '';
   return { text, cls };
 }
 
@@ -137,21 +130,31 @@ function buildCard(npc) {
   card.className = `npc-card status-${status}`;
   card.dataset.npcKey = npc.npcKey;
 
-  // Header
-  const header = document.createElement('div');
-  header.className = 'card-header';
-  header.innerHTML = `
-    <div class="card-title-group">
-      <span class="npc-name">${escHtml(npc.name)}</span>
-      <span class="last-visited" title="${npc.lastVisited ? new Date(npc.lastVisited).toLocaleString() : 'Unknown'}">
-        &#128336; ${timeAgo(npc.lastVisited)}
-      </span>
-    </div>
-    <span class="favour-badge favour-${npc.favour}">${escHtml(npc.favourLabel)}</span>
-  `;
-  card.appendChild(header);
+  // ── Header: name + zone + last visited + favour badge ──
+  const zoneHtml = npc.zone
+    ? `<span class="npc-zone">&#128205; ${escHtml(npc.zone)}</span>`
+    : '';
+  const wikiHtml = npc.wikiUrl
+    ? `<a class="wiki-link" href="${escHtml(npc.wikiUrl)}" target="_blank" rel="noreferrer" title="Open wiki">wiki &#8599;</a>`
+    : '';
 
-  // Refilled banner
+  card.innerHTML = `
+    <div class="card-header">
+      <div class="card-title-group">
+        <div class="npc-name-row">
+          <span class="npc-name">${escHtml(npc.name)}</span>
+          ${wikiHtml}
+        </div>
+        <div class="npc-meta">
+          ${zoneHtml}
+          <span class="last-visited" title="${npc.lastVisited ? new Date(npc.lastVisited).toLocaleString() : 'Unknown'}">&#128336; ${timeAgo(npc.lastVisited)}</span>
+        </div>
+      </div>
+      <span class="favour-badge favour-${npc.favour}">${escHtml(npc.favourLabel)}</span>
+    </div>
+  `;
+
+  // ── Refilled banner ──
   if (npc.walletRefilled) {
     const banner = document.createElement('div');
     banner.className = 'refilled-banner';
@@ -159,10 +162,9 @@ function buildCard(npc) {
     card.appendChild(banner);
   }
 
-  // Wallet section
+  // ── Wallet ──
   const wallet = document.createElement('div');
   wallet.className = 'wallet-section';
-
   if (npc.isUnlimited) {
     wallet.innerHTML = `<span class="unlimited-label">&#8734; Unlimited purchases</span>`;
   } else {
@@ -181,53 +183,56 @@ function buildCard(npc) {
   }
   card.appendChild(wallet);
 
-  // Reset section
+  // ── Wiki enrichment ──
+  if (npc.buyTags?.length || npc.loves || npc.hates || npc.notes) {
+    const info = document.createElement('div');
+    info.className = 'wiki-section';
+
+    if (npc.buyTags?.length) {
+      const tagsHtml = npc.buyTags.map(t => `<span class="buy-tag">${escHtml(t)}</span>`).join('');
+      info.innerHTML += `<div class="wiki-row"><span class="wiki-label">Buys</span><div class="tag-list">${tagsHtml}</div></div>`;
+    }
+
+    if (npc.loves) {
+      info.innerHTML += `<div class="wiki-row"><span class="wiki-label">Loves</span><span class="wiki-value loves">${escHtml(npc.loves)}</span></div>`;
+    }
+
+    if (npc.hates) {
+      info.innerHTML += `<div class="wiki-row"><span class="wiki-label">Dislikes</span><span class="wiki-value hates">${escHtml(npc.hates)}</span></div>`;
+    }
+
+    if (npc.notes) {
+      info.innerHTML += `<div class="wiki-note">&#9432; ${escHtml(npc.notes)}</div>`;
+    }
+
+    card.appendChild(info);
+  }
+
+  // ── Reset row ──
   const resetSec = document.createElement('div');
   resetSec.className = 'reset-section';
 
-  let resetIcon, resetLabelText, resetValueText, resetValueCls = '';
-
+  let resetIcon, resetLabel, resetValue, resetCls = '';
   if (npc.isUnlimited) {
-    resetIcon = '&#9432;';
-    resetLabelText = 'Timer';
-    resetValueText = 'No spending cap';
-  } else if (npc.walletRefilled) {
-    resetIcon = '&#9654;';
-    resetLabelText = 'Timer';
-    resetValueText = 'Not started — sell something to begin';
-  } else if (!npc.timerStarted) {
-    resetIcon = '&#9654;';
-    resetLabelText = 'Timer';
-    resetValueText = 'Not started — sell something first';
+    resetIcon = '&#9432;'; resetLabel = 'Timer'; resetValue = 'No spending cap';
+  } else if (npc.walletRefilled || !npc.timerStarted) {
+    resetIcon = '&#9654;'; resetLabel = 'Timer'; resetValue = 'Not started — sell something first';
   } else {
     const cd = formatCountdown(npc.resetTimestampMs);
-    resetIcon = '&#8635;';
-    resetLabelText = 'Resets in';
-    if (cd) {
-      resetValueText = cd.text;
-      resetValueCls = cd.cls;
-    } else {
-      resetValueText = new Date(npc.resetTimestampMs).toLocaleString();
-    }
+    resetIcon = '&#8635;'; resetLabel = 'Resets in';
+    resetValue = cd ? cd.text : new Date(npc.resetTimestampMs).toLocaleString();
+    resetCls = cd?.cls || '';
   }
 
   resetSec.innerHTML = `
     <span class="reset-icon">${resetIcon}</span>
     <div class="reset-info">
-      <div class="reset-label">${resetLabelText}</div>
-      <div class="reset-value ${resetValueCls}" data-reset-ms="${npc.resetTimestampMs || ''}">${resetValueText}</div>
+      <div class="reset-label">${resetLabel}</div>
+      <div class="reset-value ${resetCls}" data-reset-ms="${npc.resetTimestampMs || ''}">${resetValue}</div>
     </div>
-    <button class="btn-dismiss" data-npc-key="${escHtml(npc.npcKey)}" title="Remove this NPC">&#10005;</button>
+    <button class="btn-dismiss" data-npc-key="${escHtml(npc.npcKey)}" title="Remove from tracking">&#10005;</button>
   `;
   card.appendChild(resetSec);
-
-  // Quote
-  if (npc.quote) {
-    const quoteEl = document.createElement('div');
-    quoteEl.className = 'npc-quote';
-    quoteEl.textContent = `"${npc.quote}"`;
-    card.appendChild(quoteEl);
-  }
 
   return card;
 }
@@ -236,23 +241,19 @@ function buildCard(npc) {
 
 function renderSummary(visible) {
   const bar = document.getElementById('summaryBar');
-  const active    = visible.filter(n => !n.isUnlimited && n.timerStarted);
-  const ready     = visible.filter(n => !n.isUnlimited && !n.timerStarted && !n.walletRefilled);
-  const refilled  = visible.filter(n => n.walletRefilled);
-  const totalAvail = visible
-    .filter(n => !n.isUnlimited)
-    .reduce((s, n) => s + (n.remaining || 0), 0);
+  const active   = visible.filter(n => !n.isUnlimited && n.timerStarted);
+  const ready    = visible.filter(n => !n.isUnlimited && !n.timerStarted && !n.walletRefilled);
+  const refilled = visible.filter(n => n.walletRefilled);
+  const totalAvail = visible.filter(n => !n.isUnlimited).reduce((s, n) => s + (n.remaining || 0), 0);
 
   let html = `
     <div class="summary-stat"><strong>${visible.length}</strong> NPCs shown</div>
     <div class="summary-stat"><strong>${active.length}</strong> timers running</div>
     <div class="summary-stat"><strong>${ready.length}</strong> ready to sell</div>
   `;
-  if (refilled.length > 0) {
+  if (refilled.length)
     html += `<div class="summary-stat highlight"><strong>${refilled.length}</strong> refilled &#9733;</div>`;
-  }
   html += `<div class="summary-stat"><strong>${fmtGold(totalAvail)}</strong> gold available</div>`;
-
   bar.innerHTML = html;
 }
 
@@ -261,7 +262,6 @@ function renderSummary(visible) {
 function render() {
   const grid = document.getElementById('npcGrid');
   const visible = filterAndSort(allNpcs);
-
   renderSummary(visible);
 
   if (visible.length === 0) {
@@ -281,7 +281,7 @@ function render() {
   startCountdownTicker();
 }
 
-// ── Live countdown ticker ─────────────────────────────────────────────────────
+// ── Countdown ticker ──────────────────────────────────────────────────────────
 
 function startCountdownTicker() {
   if (countdownInterval) clearInterval(countdownInterval);
@@ -290,10 +290,7 @@ function startCountdownTicker() {
       const ms = parseInt(el.dataset.resetMs, 10);
       if (!ms) return;
       const cd = formatCountdown(ms);
-      if (cd) {
-        el.textContent = cd.text;
-        el.className = `reset-value ${cd.cls}`;
-      }
+      if (cd) { el.textContent = cd.text; el.className = `reset-value ${cd.cls}`; }
     });
   }, 30000);
 }
@@ -341,12 +338,10 @@ document.getElementById('reloadBtn').addEventListener('click', async () => {
   }
 });
 
-// Dismiss (delete) NPC card
 document.getElementById('npcGrid').addEventListener('click', async e => {
   const btn = e.target.closest('.btn-dismiss');
   if (!btn) return;
   const npcKey = btn.dataset.npcKey;
-  if (!npcKey) return;
   if (!confirm(`Remove ${npcKey.replace('NPC_', '')} from tracking?`)) return;
   await fetch(`/api/npcs/${encodeURIComponent(npcKey)}`, { method: 'DELETE' });
   await fetchNpcs();
@@ -356,10 +351,8 @@ document.getElementById('npcGrid').addEventListener('click', async e => {
 
 function escHtml(str) {
   return String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
 // ── Init ──────────────────────────────────────────────────────────────────────

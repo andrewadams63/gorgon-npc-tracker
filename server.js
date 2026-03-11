@@ -2,17 +2,22 @@ const express = require('express');
 const fs = require('fs');
 const path = require('path');
 const chokidar = require('chokidar');
+const XLSX = require('xlsx');
 
 const config = JSON.parse(fs.readFileSync('./config.json', 'utf8'));
 const PORT = config.port || 3000;
 const DATA_FILE = path.join(__dirname, 'data.json');
+const XLSX_FILE = path.join(__dirname, 'Gorgon_NPC_Merchant_Data.xlsx');
 
 const app = express();
 app.use(express.static('public'));
 app.use(express.json());
 
-// In-memory NPC store: npcKey -> npc data (keyed by NPC identity, not entity ID)
+// In-memory NPC store: npcKey -> npc data
 let npcStore = {};
+
+// Wiki enrichment map: normalized name -> enrichment data
+let wikiData = {};
 
 const FAVOUR_LABELS = {
   Neutral: 'Neutral',
@@ -23,16 +28,70 @@ const FAVOUR_LABELS = {
   SoulMates: 'Soul Mates',
 };
 
-// Unlimited cap sentinel (INT_MAX from the game)
 const UNLIMITED = 2147483647;
+
+// ── Wiki data loader ──────────────────────────────────────────────────────────
+
+function normalize(name) {
+  return name.toLowerCase().replace(/[^a-z]/g, '');
+}
+
+function loadWikiData() {
+  try {
+    const wb = XLSX.readFile(XLSX_FILE);
+    const ws = wb.Sheets['NPC_Master'];
+    const rows = XLSX.utils.sheet_to_json(ws, { defval: '' });
+
+    wikiData = {};
+    for (const row of rows) {
+      const fullName = String(row['NPC Name'] || '').trim();
+      if (!fullName) continue;
+
+      const entry = {
+        fullName,
+        zone: String(row['Zone'] || '').trim(),
+        buys: String(row['Items Purchased (Summary)'] || '').trim(),
+        buyTags: String(row['Item Categories (Tags)'] || '')
+          .split(',').map(t => t.trim()).filter(Boolean),
+        loves: String(row['Favor Gifts – Loves'] || '').trim(),
+        hates: String(row['Favor Gifts – Hates / Dislikes'] || '').trim(),
+        notes: String(row['Notes / Special Rules'] || '').trim(),
+        wikiUrl: String(row['Wiki URL'] || '').trim(),
+      };
+
+      // Index by the full name and by just the first word, to help fuzzy matching
+      wikiData[normalize(fullName)] = entry;
+      const firstWord = normalize(fullName.split(' ')[0]);
+      if (!wikiData[firstWord]) wikiData[firstWord] = entry;
+    }
+
+    console.log(`Loaded wiki data for ${rows.length} NPCs from xlsx`);
+  } catch (err) {
+    console.warn('Could not load xlsx wiki data:', err.message);
+    wikiData = {};
+  }
+}
+
+function findWikiEntry(displayName) {
+  const key = normalize(displayName);
+  if (wikiData[key]) return wikiData[key];
+
+  // Try matching against each wiki entry: does the wiki full name start with our name,
+  // or does our name start with the wiki name?
+  for (const [wKey, entry] of Object.entries(wikiData)) {
+    const wFull = normalize(entry.fullName);
+    if (wFull.startsWith(key) || key.startsWith(wFull)) return entry;
+  }
+
+  return null;
+}
 
 // ── Persistence ───────────────────────────────────────────────────────────────
 
 function loadPersistedData() {
   try {
     const raw = fs.readFileSync(DATA_FILE, 'utf8');
-    const saved = JSON.parse(raw);
-    npcStore = saved;
+    npcStore = JSON.parse(raw);
     console.log(`Loaded ${Object.keys(npcStore).length} NPCs from data.json`);
   } catch {
     npcStore = {};
@@ -50,7 +109,7 @@ function saveData() {
 
 // ── NPC record builder ────────────────────────────────────────────────────────
 
-function buildRecord(npcKey, entityId, favour, remaining, resetTs, cap, quote, visitedAt) {
+function buildRecord(npcKey, entityId, favour, remaining, resetTs, cap, visitedAt) {
   const rawName = npcKey.replace(/^NPC_/, '');
   const displayName = rawName
     .replace(/([a-z])([A-Z])/g, '$1 $2')
@@ -58,11 +117,12 @@ function buildRecord(npcKey, entityId, favour, remaining, resetTs, cap, quote, v
 
   const isUnlimited = cap >= UNLIMITED;
   const spent = isUnlimited ? 0 : cap - remaining;
+  const wiki = findWikiEntry(displayName);
 
   return {
     npcKey,
     entityId,
-    name: displayName,
+    name: displayName,  // log is authoritative — wiki name used only for supplementary fields
     favour,
     favourLabel: FAVOUR_LABELS[favour] || favour,
     remaining: isUnlimited ? null : remaining,
@@ -72,8 +132,15 @@ function buildRecord(npcKey, entityId, favour, remaining, resetTs, cap, quote, v
     resetTimestampMs: resetTs > 0 ? resetTs : null,
     isUnlimited,
     timerStarted: resetTs > 0,
-    quote,
     lastVisited: visitedAt,
+    // Wiki enrichment
+    zone: wiki?.zone || '',
+    buys: wiki?.buys || '',
+    buyTags: wiki?.buyTags || [],
+    loves: wiki?.loves || '',
+    hates: wiki?.hates || '',
+    notes: wiki?.notes || '',
+    wikiUrl: wiki?.wikiUrl || '',
   };
 }
 
@@ -90,44 +157,32 @@ function parseLog(logPath) {
   }
 
   const lines = content.split('\n');
-
-  // Map entityId -> npcKey for this session
   const entityNames = {};
 
-  // Track the wall-clock time of each relevant log line so we can record lastVisited accurately.
-  // The log has [HH:MM:SS] but no date — we anchor to the log file's mtime for the date.
   let logDateBase;
   try {
     const stat = fs.statSync(logPath);
     logDateBase = new Date(stat.mtime);
-    // Strip to just the date portion (midnight UTC of that day)
     logDateBase.setHours(0, 0, 0, 0);
   } catch {
     logDateBase = new Date();
     logDateBase.setHours(0, 0, 0, 0);
   }
 
-  // Regex for ProcessStartInteraction
   const startRe = /\[(\d{2}:\d{2}:\d{2})\].*ProcessStartInteraction\((\d+),\s*\d+,\s*[\d.]+,\s*(?:True|False),\s*"([^"]+)"\)/;
-
-  // Regex for ProcessVendorScreen
   const vendorRe = /\[(\d{2}:\d{2}:\d{2})\].*ProcessVendorScreen\((\d+),\s*(\w+),\s*(\d+),\s*(\d+),\s*(\d+),\s*"([^"]*)"/;
 
-  // NPCs seen in this log parse (by npcKey)
   const seenThisSession = {};
-
-  // Track whether we've crossed midnight (time goes backwards)
   let lastHour = -1;
   let dayOffset = 0;
 
   function parseLogTime(timeStr) {
     const [h, m, s] = timeStr.split(':').map(Number);
-    if (h < lastHour) dayOffset++;  // midnight crossed
+    if (h < lastHour) dayOffset++;
     lastHour = h;
     const d = new Date(logDateBase);
     d.setDate(d.getDate() - dayOffset + (dayOffset > 0 ? dayOffset : 0));
     d.setHours(h, m, s, 0);
-    // If the result is in the future (e.g. mtime is end-of-day), shift back a day
     if (d.getTime() > Date.now() + 60000) d.setDate(d.getDate() - 1);
     return d.toISOString();
   }
@@ -135,9 +190,7 @@ function parseLog(logPath) {
   for (const line of lines) {
     const startMatch = line.match(startRe);
     if (startMatch) {
-      const entityId = startMatch[2];
-      const npcKey = startMatch[3];
-      entityNames[entityId] = npcKey;
+      entityNames[startMatch[2]] = startMatch[3];
       continue;
     }
 
@@ -149,32 +202,22 @@ function parseLog(logPath) {
       const remaining = parseInt(vendorMatch[4], 10);
       const resetTs   = parseInt(vendorMatch[5], 10);
       const cap       = parseInt(vendorMatch[6], 10);
-      const quote     = vendorMatch[7];
 
-      const npcKey = entityNames[entityId] || `Unknown_${entityId}`;
+      const npcKey    = entityNames[entityId] || `Unknown_${entityId}`;
       const visitedAt = parseLogTime(timeStr);
 
-      const record = buildRecord(npcKey, entityId, favour, remaining, resetTs, cap, quote, visitedAt);
-      seenThisSession[npcKey] = record;
+      seenThisSession[npcKey] = buildRecord(npcKey, entityId, favour, remaining, resetTs, cap, visitedAt);
     }
   }
 
-  // ── Merge with persisted store ───────────────────────────────────────────────
-  // 1. For every NPC seen this session: always overwrite with fresh data
-  // 2. For NPCs only in the saved store: keep them, but reconcile reset state
+  // ── Merge ─────────────────────────────────────────────────────────────────
   const now = Date.now();
 
   for (const [npcKey, saved] of Object.entries(npcStore)) {
-    if (seenThisSession[npcKey]) continue; // fresh data takes priority, skip
-
-    if (saved.isUnlimited) {
-      // Unlimited NPCs never change — keep as-is
-      continue;
-    }
+    if (seenThisSession[npcKey]) continue;
+    if (saved.isUnlimited) continue;
 
     if (saved.timerStarted && saved.resetTimestampMs && saved.resetTimestampMs <= now) {
-      // Reset has already fired since we last visited — wallet is full again,
-      // timer is no longer running (next cycle starts when you sell something)
       npcStore[npcKey] = {
         ...saved,
         remaining: saved.cap,
@@ -182,13 +225,11 @@ function parseLog(logPath) {
         percentRemaining: 100,
         timerStarted: false,
         resetTimestampMs: null,
-        walletRefilled: true,  // flag so UI can show "refilled since last visit"
+        walletRefilled: true,
       };
     }
-    // Otherwise keep saved record unchanged
   }
 
-  // Apply this session's fresh data on top
   for (const [npcKey, record] of Object.entries(seenThisSession)) {
     npcStore[npcKey] = { ...record, walletRefilled: false };
   }
@@ -206,7 +247,7 @@ function resolveLogPath() {
   if (fs.existsSync(config.logPath)) return config.logPath;
   const local = path.join(__dirname, 'Player.log');
   if (fs.existsSync(local)) {
-    console.warn(`Windows log not found — falling back to local Player.log`);
+    console.warn('Windows log not found — falling back to local Player.log');
     return local;
   }
   return null;
@@ -221,17 +262,47 @@ function startWatcher(logPath) {
   console.log(`Watching: ${logPath}`);
 }
 
+// ── Enrich all persisted records with latest wiki data ────────────────────────
+
+function enrichAll() {
+  for (const [npcKey, record] of Object.entries(npcStore)) {
+    // Always re-derive display name from npcKey (the log is authoritative)
+    const rawName = (record.npcKey || npcKey).replace(/^NPC_/, '');
+    const logName = rawName
+      .replace(/([a-z])([A-Z])/g, '$1 $2')
+      .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2');
+
+    // Use logName for wiki lookup, not record.name (which may have been wiki-contaminated)
+    const wiki = findWikiEntry(logName);
+
+    npcStore[npcKey] = {
+      ...record,
+      name: logName,  // restore authoritative name from npcKey
+      zone: wiki?.zone || record.zone || '',
+      buys: wiki?.buys || record.buys || '',
+      buyTags: wiki?.buyTags || record.buyTags || [],
+      loves: wiki?.loves || record.loves || '',
+      hates: wiki?.hates || record.hates || '',
+      notes: wiki?.notes || record.notes || '',
+      wikiUrl: wiki?.wikiUrl || record.wikiUrl || '',
+    };
+  }
+}
+
 // ── Boot ──────────────────────────────────────────────────────────────────────
 
+loadWikiData();
 loadPersistedData();
+enrichAll();
 
 const activeLogPath = resolveLogPath();
 if (activeLogPath) {
   parseLog(activeLogPath);
   startWatcher(activeLogPath);
 } else {
-  console.warn(`No log file found. Edit config.json to set the correct path.`);
+  console.warn('No log file found. Edit config.json to set the correct path.');
   console.warn(`Serving only previously persisted data (${Object.keys(npcStore).length} NPCs).`);
+  saveData();
 }
 
 // ── API ───────────────────────────────────────────────────────────────────────
@@ -258,7 +329,6 @@ app.post('/api/reload', (req, res) => {
   }
 });
 
-// Delete a single NPC from the store (manual cleanup)
 app.delete('/api/npcs/:npcKey', (req, res) => {
   const key = decodeURIComponent(req.params.npcKey);
   if (npcStore[key]) {
