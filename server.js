@@ -13,7 +13,7 @@ const app = express();
 app.use(express.static('public'));
 app.use(express.json());
 
-// In-memory NPC store: npcKey -> npc data
+// In-memory NPC store: { "CharName@ServerName": { npcKey: record } }
 let npcStore = {};
 
 // Wiki enrichment map: normalized name -> enrichment data
@@ -29,6 +29,14 @@ const FAVOUR_LABELS = {
 };
 
 const UNLIMITED = 2147483647;
+
+const SERVER_NAMES = {
+  s0: 'Arisetsu',
+  s1: 'Dreva',
+  s2: 'Strekios',
+  s3: 'Miraverre',
+  s4: 'Laeth',
+};
 
 // ── Wiki data loader ──────────────────────────────────────────────────────────
 
@@ -91,8 +99,19 @@ function findWikiEntry(displayName) {
 function loadPersistedData() {
   try {
     const raw = fs.readFileSync(DATA_FILE, 'utf8');
-    npcStore = JSON.parse(raw);
-    console.log(`Loaded ${Object.keys(npcStore).length} NPCs from data.json`);
+    const parsed = JSON.parse(raw);
+
+    // Migration: detect old flat format where top-level values are NPC records
+    const firstVal = Object.values(parsed)[0];
+    if (firstVal && firstVal.npcKey) {
+      npcStore = { 'Unknown@Unknown': parsed };
+      console.log(`Migrated ${Object.keys(parsed).length} NPCs from old format to Unknown@Unknown profile`);
+      saveData();
+    } else {
+      npcStore = parsed;
+      const total = Object.values(npcStore).reduce((s, p) => s + Object.keys(p).length, 0);
+      console.log(`Loaded ${Object.keys(npcStore).length} profiles, ${total} NPCs from data.json`);
+    }
   } catch {
     npcStore = {};
     console.log('No existing data.json — starting fresh');
@@ -156,7 +175,7 @@ function parseLog(logPath) {
   }
 
   const lines = content.split('\n');
-  const entityNames = {};
+  let entityNames = {};
 
   let logDateBase;
   try {
@@ -168,12 +187,21 @@ function parseLog(logPath) {
     logDateBase.setHours(0, 0, 0, 0);
   }
 
-  const startRe = /\[(\d{2}:\d{2}:\d{2})\].*ProcessStartInteraction\((\d+),\s*\d+,\s*[\d.]+,\s*(?:True|False),\s*"([^"]+)"\)/;
-  const vendorRe = /\[(\d{2}:\d{2}:\d{2})\].*ProcessVendorScreen\((\d+),\s*(\w+),\s*(\d+),\s*(\d+),\s*(\d+),\s*"([^"]*)"/;
+  const serverRe  = /Connecting to (s\d+)\.projectgorgon\.com/;
+  const charRe    = /Logged in as character (\S+)\./;
+  const startRe   = /\[(\d{2}:\d{2}:\d{2})\].*ProcessStartInteraction\((\d+),\s*\d+,\s*[\d.]+,\s*(?:True|False),\s*"([^"]+)"\)/;
+  const vendorRe  = /\[(\d{2}:\d{2}:\d{2})\].*ProcessVendorScreen\((\d+),\s*(\w+),\s*(\d+),\s*(\d+),\s*(\d+),\s*"([^"]*)"/;
+  const goldRe    = /\[(\d{2}:\d{2}:\d{2})\].*ProcessVendorUpdateAvailableGold\((\d+),\s*(\d+),\s*(\d+)\)/;
 
+  // seenThisSession: { profile: { npcKey: record } }
   const seenThisSession = {};
   let lastHour = -1;
   let dayOffset = 0;
+  let currentServer = null;
+  let currentChar = null;
+  let currentProfile = null;
+  let currentVendorNpcKey = null;
+  let lastIdentifiedProfile = null;
 
   function parseLogTime(timeStr) {
     const [h, m, s] = timeStr.split(':').map(Number);
@@ -187,6 +215,31 @@ function parseLog(logPath) {
   }
 
   for (const line of lines) {
+    // Detect server connection — reset entity map for new session
+    const serverMatch = line.match(serverRe);
+    if (serverMatch) {
+      currentServer = SERVER_NAMES[serverMatch[1]] || serverMatch[1];
+      currentChar = null;
+      currentProfile = null;
+      currentVendorNpcKey = null;
+      entityNames = {};
+      continue;
+    }
+
+    // Detect character login
+    const charMatch = line.match(charRe);
+    if (charMatch) {
+      currentChar = charMatch[1];
+      currentProfile = `${currentChar}@${currentServer || 'Unknown'}`;
+      currentVendorNpcKey = null;
+      lastIdentifiedProfile = currentProfile;
+      if (!seenThisSession[currentProfile]) seenThisSession[currentProfile] = {};
+      continue;
+    }
+
+    // Skip NPC events until we know who is logged in
+    if (!currentProfile) continue;
+
     const startMatch = line.match(startRe);
     if (startMatch) {
       entityNames[startMatch[2]] = startMatch[3];
@@ -205,37 +258,58 @@ function parseLog(logPath) {
       const npcKey    = entityNames[entityId] || `Unknown_${entityId}`;
       const visitedAt = parseLogTime(timeStr);
 
-      seenThisSession[npcKey] = buildRecord(npcKey, entityId, favour, remaining, resetTs, cap, visitedAt);
+      seenThisSession[currentProfile][npcKey] = buildRecord(npcKey, entityId, favour, remaining, resetTs, cap, visitedAt);
+      currentVendorNpcKey = npcKey;
+      continue;
     }
+
+    const goldMatch = line.match(goldRe);
+    if (goldMatch && currentVendorNpcKey) {
+      const remaining = parseInt(goldMatch[2], 10);
+      const resetTs   = parseInt(goldMatch[3], 10);
+      const cap       = parseInt(goldMatch[4], 10);
+
+      const existing = seenThisSession[currentProfile][currentVendorNpcKey];
+      if (existing && !existing.isUnlimited) {
+        const isUnlimited = cap >= UNLIMITED;
+        const spent = isUnlimited ? 0 : cap - remaining;
+        seenThisSession[currentProfile][currentVendorNpcKey] = {
+          ...existing,
+          remaining: isUnlimited ? null : remaining,
+          spent: isUnlimited ? null : spent,
+          percentRemaining: isUnlimited ? null : (remaining / cap) * 100,
+          resetTimestampMs: resetTs > 0 ? resetTs : existing.resetTimestampMs,
+          timerStarted: resetTs > 0 ? true : existing.timerStarted,
+        };
+      }
+    }
+  }
+
+  // ── Migrate Unknown@Unknown into the most recently identified profile ──────
+  if (npcStore['Unknown@Unknown'] && lastIdentifiedProfile && lastIdentifiedProfile !== 'Unknown@Unknown') {
+    if (!npcStore[lastIdentifiedProfile]) npcStore[lastIdentifiedProfile] = {};
+    for (const [npcKey, record] of Object.entries(npcStore['Unknown@Unknown'])) {
+      if (!seenThisSession[lastIdentifiedProfile]?.[npcKey]) {
+        npcStore[lastIdentifiedProfile][npcKey] = record;
+      }
+    }
+    console.log(`Migrated Unknown@Unknown into ${lastIdentifiedProfile}`);
+    delete npcStore['Unknown@Unknown'];
   }
 
   // ── Merge ─────────────────────────────────────────────────────────────────
-  const now = Date.now();
+  reconcileExpiredTimers();
 
-  for (const [npcKey, saved] of Object.entries(npcStore)) {
-    if (seenThisSession[npcKey]) continue;
-    if (saved.isUnlimited) continue;
-
-    if (saved.timerStarted && saved.resetTimestampMs && saved.resetTimestampMs <= now) {
-      npcStore[npcKey] = {
-        ...saved,
-        remaining: saved.cap,
-        spent: 0,
-        percentRemaining: 100,
-        timerStarted: false,
-        resetTimestampMs: null,
-        walletRefilled: true,
-      };
+  for (const [profile, seen] of Object.entries(seenThisSession)) {
+    if (!npcStore[profile]) npcStore[profile] = {};
+    for (const [npcKey, record] of Object.entries(seen)) {
+      npcStore[profile][npcKey] = { ...record, walletRefilled: false };
     }
   }
 
-  for (const [npcKey, record] of Object.entries(seenThisSession)) {
-    npcStore[npcKey] = { ...record, walletRefilled: false };
-  }
-
-  const total = Object.keys(npcStore).length;
-  const fromSession = Object.keys(seenThisSession).length;
-  console.log(`Parsed log: ${fromSession} NPCs this session, ${total} total tracked`);
+  const profilesSeen = Object.keys(seenThisSession);
+  const totalSeen = profilesSeen.reduce((s, p) => s + Object.keys(seenThisSession[p]).length, 0);
+  console.log(`Parsed log: ${totalSeen} NPCs across profiles [${profilesSeen.join(', ')}]`);
 
   saveData();
 }
@@ -244,11 +318,21 @@ function parseLog(logPath) {
 
 function resolveLogPath() {
   if (fs.existsSync(config.logPath)) return config.logPath;
-  const local = path.join(__dirname, 'Player.log');
-  if (fs.existsSync(local)) {
-    console.warn('Windows log not found — falling back to local Player.log');
-    return local;
-  }
+
+  // Scan project directory for any Player*.log file, pick the most recently modified
+  try {
+    const files = fs.readdirSync(__dirname)
+      .filter(f => /^player.*\.log$/i.test(f))
+      .map(f => ({ f, mtime: fs.statSync(path.join(__dirname, f)).mtimeMs }))
+      .sort((a, b) => b.mtime - a.mtime);
+
+    if (files.length > 0) {
+      const chosen = path.join(__dirname, files[0].f);
+      console.warn(`Windows log not found — falling back to local ${files[0].f}`);
+      return chosen;
+    }
+  } catch { /* ignore */ }
+
   return null;
 }
 
@@ -261,29 +345,59 @@ function startWatcher(logPath) {
   console.log(`Watching: ${logPath}`);
 }
 
+// ── Expire stale reset timers ─────────────────────────────────────────────────
+
+function reconcileExpiredTimers() {
+  const now = Date.now();
+  let count = 0;
+  for (const profileStore of Object.values(npcStore)) {
+    for (const [npcKey, saved] of Object.entries(profileStore)) {
+      if (saved.isUnlimited) continue;
+      if (saved.timerStarted && saved.resetTimestampMs && saved.resetTimestampMs <= now) {
+        profileStore[npcKey] = {
+          ...saved,
+          remaining: saved.cap,
+          spent: 0,
+          percentRemaining: 100,
+          timerStarted: false,
+          resetTimestampMs: null,
+          walletRefilled: true,
+        };
+        count++;
+      }
+    }
+  }
+  if (count > 0) {
+    console.log(`Reconciled ${count} expired reset timers`);
+    saveData();
+  }
+}
+
 // ── Enrich all persisted records with latest wiki data ────────────────────────
 
 function enrichAll() {
-  for (const [npcKey, record] of Object.entries(npcStore)) {
-    // Always re-derive display name from npcKey (the log is authoritative)
-    const rawName = (record.npcKey || npcKey).replace(/^NPC_/, '');
-    const logName = rawName
-      .replace(/([a-z])([A-Z])/g, '$1 $2')
-      .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2');
+  for (const profileStore of Object.values(npcStore)) {
+    for (const [npcKey, record] of Object.entries(profileStore)) {
+      // Always re-derive display name from npcKey (the log is authoritative)
+      const rawName = (record.npcKey || npcKey).replace(/^NPC_/, '');
+      const logName = rawName
+        .replace(/([a-z])([A-Z])/g, '$1 $2')
+        .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2');
 
-    // Use logName for wiki lookup, not record.name (which may have been wiki-contaminated)
-    const wiki = findWikiEntry(logName);
+      // Use logName for wiki lookup, not record.name (which may have been wiki-contaminated)
+      const wiki = findWikiEntry(logName);
 
-    npcStore[npcKey] = {
-      ...record,
-      name: logName,  // restore authoritative name from npcKey
-      zone: wiki?.zone || record.zone || '',
-      buys: wiki?.buys || record.buys || '',
-      buyTags: wiki?.buyTags || record.buyTags || [],
-      loves: wiki?.loves || record.loves || '',
-      notes: wiki?.notes || record.notes || '',
-      wikiUrl: wiki?.wikiUrl || record.wikiUrl || '',
-    };
+      profileStore[npcKey] = {
+        ...record,
+        name: logName,  // restore authoritative name from npcKey
+        zone: wiki?.zone || record.zone || '',
+        buys: wiki?.buys || record.buys || '',
+        buyTags: wiki?.buyTags || record.buyTags || [],
+        loves: wiki?.loves || record.loves || '',
+        notes: wiki?.notes || record.notes || '',
+        wikiUrl: wiki?.wikiUrl || record.wikiUrl || '',
+      };
+    }
   }
 }
 
@@ -292,6 +406,7 @@ function enrichAll() {
 loadWikiData();
 loadPersistedData();
 enrichAll();
+reconcileExpiredTimers();
 
 const activeLogPath = resolveLogPath();
 if (activeLogPath) {
@@ -299,14 +414,33 @@ if (activeLogPath) {
   startWatcher(activeLogPath);
 } else {
   console.warn('No log file found. Edit config.json to set the correct path.');
-  console.warn(`Serving only previously persisted data (${Object.keys(npcStore).length} NPCs).`);
+  const total = Object.values(npcStore).reduce((s, p) => s + Object.keys(p).length, 0);
+  console.warn(`Serving only previously persisted data (${total} NPCs).`);
   saveData();
 }
 
 // ── API ───────────────────────────────────────────────────────────────────────
 
+app.get('/api/profiles', (req, res) => {
+  const profiles = Object.entries(npcStore).map(([profile, store]) => {
+    const npcs = Object.values(store);
+    const lastActive = npcs
+      .map(n => n.lastVisited).filter(Boolean)
+      .sort().pop() || null;
+    return { profile, npcCount: npcs.length, lastActive };
+  }).sort((a, b) => {
+    if (!a.lastActive && !b.lastActive) return 0;
+    if (!a.lastActive) return 1;
+    if (!b.lastActive) return -1;
+    return new Date(b.lastActive) - new Date(a.lastActive);
+  });
+  res.json({ profiles });
+});
+
 app.get('/api/npcs', (req, res) => {
-  const npcs = Object.values(npcStore).sort((a, b) => {
+  const profile = req.query.profile;
+  const store = (profile && npcStore[profile]) ? npcStore[profile] : {};
+  const npcs = Object.values(store).sort((a, b) => {
     if (a.isUnlimited && !b.isUnlimited) return 1;
     if (!a.isUnlimited && b.isUnlimited) return -1;
     if (a.timerStarted && !b.timerStarted) return -1;
@@ -321,16 +455,19 @@ app.post('/api/reload', (req, res) => {
   const logPath = resolveLogPath();
   if (logPath) {
     parseLog(logPath);
-    res.json({ ok: true, count: Object.keys(npcStore).length });
+    const total = Object.values(npcStore).reduce((s, p) => s + Object.keys(p).length, 0);
+    res.json({ ok: true, count: total });
   } else {
     res.status(404).json({ ok: false, error: 'Log file not found' });
   }
 });
 
 app.delete('/api/npcs/:npcKey', (req, res) => {
+  const profile = req.query.profile;
   const key = decodeURIComponent(req.params.npcKey);
-  if (npcStore[key]) {
-    delete npcStore[key];
+  const store = profile ? npcStore[profile] : null;
+  if (store && store[key]) {
+    delete store[key];
     saveData();
     res.json({ ok: true });
   } else {

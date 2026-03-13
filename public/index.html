@@ -14,6 +14,10 @@
         <span class="subtitle">Vendor wallet status</span>
       </div>
       <div class="header-actions">
+        <div class="filter-group profile-group">
+          <label for="profileSelect">Character</label>
+          <select id="profileSelect"><option value="">Loading…</option></select>
+        </div>
         <span class="updated-label">Updated: <span id="updatedAt">—</span></span>
         <button id="reloadBtn" class="btn-reload" title="Re-parse log file">&#8635; Reload</button>
       </div>
@@ -36,10 +40,22 @@
       <label>Status</label>
       <div class="pill-group" id="statusFilter">
         <button class="pill active" data-status="all">All</button>
+        <button class="pill" data-status="ready">Not Started</button>
         <button class="pill" data-status="active">Timer Running</button>
-        <button class="pill" data-status="ready">Ready</button>
         <button class="pill" data-status="unlimited">Unlimited</button>
       </div>
+    </div>
+    <div class="filter-group">
+      <label>Zone</label>
+      <div class="pill-group" id="zoneFilter">
+        <button class="pill active" data-zone="all">All</button>
+      </div>
+    </div>
+    <div class="filter-group">
+      <label>Sells</label>
+      <select id="itemSelect">
+        <option value="all">All item types</option>
+      </select>
     </div>
     <div class="filter-group">
       <label>Sort</label>
@@ -54,21 +70,6 @@
     </div>
     <div class="filter-group search-group">
       <input type="text" id="searchInput" placeholder="Search NPC name..." />
-    </div>
-  </div>
-
-  <div class="controls controls-row2">
-    <div class="filter-group">
-      <label>Zone</label>
-      <div class="pill-group" id="zoneFilter">
-        <button class="pill active" data-zone="all">All</button>
-      </div>
-    </div>
-    <div class="filter-group">
-      <label>Sells</label>
-      <div class="pill-group" id="itemFilter">
-        <button class="pill active" data-item="all">All</button>
-      </div>
     </div>
   </div>
 

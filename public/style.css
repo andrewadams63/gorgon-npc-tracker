@@ -74,6 +74,21 @@ h1 {
   align-items: center;
   gap: 14px;
 }
+.profile-group {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+.profile-group label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.profile-group select { font-weight: 600; color: var(--text); }
+
 .updated-label {
   font-size: 0.78rem;
   color: var(--text-muted);
@@ -154,12 +169,6 @@ select:focus { border-color: var(--accent); }
   transition: border-color 0.15s;
 }
 .search-group input:focus { border-color: var(--accent); }
-
-.controls-row2 {
-  padding-top: 10px;
-  border-top: 1px solid var(--border);
-  margin-top: 4px;
-}
 
 /* Summary bar */
 .summary-bar {

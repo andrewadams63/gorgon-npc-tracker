@@ -3,14 +3,40 @@ let allNpcs = [];
 let activeFilter = { favour: 'all', status: 'all', zone: 'all', item: 'all', search: '' };
 let sortBy = 'reset';
 let countdownInterval = null;
+let activeProfile = '';
 
 const FAVOUR_ORDER = ['SoulMates', 'LikeFamily', 'CloseFriends', 'Friends', 'Neutral', 'Dislike'];
+
+// ── Profiles ──────────────────────────────────────────────────────────────────
+
+async function fetchProfiles() {
+  try {
+    const res = await fetch('/api/profiles');
+    const data = await res.json();
+    const sel = document.getElementById('profileSelect');
+    const current = sel.value || activeProfile;
+
+    sel.innerHTML = '';
+    for (const { profile, npcCount } of data.profiles) {
+      const opt = document.createElement('option');
+      opt.value = profile;
+      opt.textContent = `${profile} (${npcCount})`;
+      if (profile === current) opt.selected = true;
+      sel.appendChild(opt);
+    }
+
+    if (!activeProfile && data.profiles.length > 0) {
+      activeProfile = data.profiles[0].profile;
+      sel.value = activeProfile;
+    }
+  } catch { /* ignore */ }
+}
 
 // ── Fetch ─────────────────────────────────────────────────────────────────────
 
 async function fetchNpcs() {
   try {
-    const res = await fetch('/api/npcs');
+    const res = await fetch(`/api/npcs?profile=${encodeURIComponent(activeProfile)}`);
     const data = await res.json();
     allNpcs = data.npcs;
     document.getElementById('updatedAt').textContent = new Date(data.updatedAt).toLocaleTimeString();
@@ -25,19 +51,15 @@ async function fetchNpcs() {
 // ── Dynamic filter builders ───────────────────────────────────────────────────
 
 function buildDynamicFilters(npcs) {
-  // Collect unique zones (sorted alphabetically) from tracked NPCs only
   const zones = [...new Set(npcs.map(n => n.zone).filter(Boolean))].sort();
-
-  // Collect unique item tags from tracked NPCs only
   const items = [...new Set(npcs.flatMap(n => n.buyTags || []))].sort();
 
   buildPillGroup('zoneFilter', 'zone', zones, activeFilter.zone);
-  buildPillGroup('itemFilter', 'item', items, activeFilter.item);
+  buildItemSelect(items, activeFilter.item);
 }
 
 function buildPillGroup(containerId, attr, values, activeValue) {
   const container = document.getElementById(containerId);
-  // Preserve the "All" pill, replace the rest
   const allPill = container.querySelector(`[data-${attr}="all"]`);
   container.innerHTML = '';
   container.appendChild(allPill);
@@ -49,6 +71,19 @@ function buildPillGroup(containerId, attr, values, activeValue) {
     btn.dataset[attr] = val;
     btn.textContent = val;
     container.appendChild(btn);
+  }
+}
+
+function buildItemSelect(items, activeValue) {
+  const sel = document.getElementById('itemSelect');
+  const current = sel.value;
+  sel.innerHTML = '<option value="all">All item types</option>';
+  for (const item of items) {
+    const opt = document.createElement('option');
+    opt.value = item;
+    opt.textContent = item;
+    if (item === current) opt.selected = true;
+    sel.appendChild(opt);
   }
 }
 
@@ -374,12 +409,8 @@ document.getElementById('zoneFilter').addEventListener('click', e => {
   render();
 });
 
-document.getElementById('itemFilter').addEventListener('click', e => {
-  const pill = e.target.closest('.pill');
-  if (!pill) return;
-  document.querySelectorAll('#itemFilter .pill').forEach(p => p.classList.remove('active'));
-  pill.classList.add('active');
-  activeFilter.item = pill.dataset.item;
+document.getElementById('itemSelect').addEventListener('change', e => {
+  activeFilter.item = e.target.value;
   render();
 });
 
@@ -406,12 +437,21 @@ document.getElementById('reloadBtn').addEventListener('click', async () => {
   }
 });
 
+document.getElementById('profileSelect').addEventListener('change', e => {
+  activeProfile = e.target.value;
+  activeFilter = { favour: 'all', status: 'all', zone: 'all', item: 'all', search: '' };
+  document.querySelectorAll('#favourFilter .pill').forEach((p, i) => p.classList.toggle('active', i === 0));
+  document.querySelectorAll('#statusFilter .pill').forEach((p, i) => p.classList.toggle('active', i === 0));
+  document.getElementById('searchInput').value = '';
+  fetchNpcs();
+});
+
 document.getElementById('npcGrid').addEventListener('click', async e => {
   const btn = e.target.closest('.btn-dismiss');
   if (!btn) return;
   const npcKey = btn.dataset.npcKey;
   if (!confirm(`Remove ${npcKey.replace('NPC_', '')} from tracking?`)) return;
-  await fetch(`/api/npcs/${encodeURIComponent(npcKey)}`, { method: 'DELETE' });
+  await fetch(`/api/npcs/${encodeURIComponent(npcKey)}?profile=${encodeURIComponent(activeProfile)}`, { method: 'DELETE' });
   await fetchNpcs();
 });
 
@@ -425,5 +465,8 @@ function escHtml(str) {
 
 // ── Init ──────────────────────────────────────────────────────────────────────
 
-fetchNpcs();
-setInterval(fetchNpcs, 60000);
+(async () => {
+  await fetchProfiles();
+  await fetchNpcs();
+})();
+setInterval(async () => { await fetchProfiles(); await fetchNpcs(); }, 60000);
